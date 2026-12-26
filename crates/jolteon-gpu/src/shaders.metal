@@ -3642,6 +3642,63 @@ kernel void kernel_pathtrace(
 
                 if (pass == 0u && bounce == 0u) sample_hit_surf = true;
                 Surface sp = resolve_surface(hit, ray_o, ray_d, verts, tri_indices, tri_mats, instances, mats, tex_descs, tex_pixels, shader_ops, bounce);
+                if (bounce == 0u && sp.shadow_catcher) {
+                    // Shadow catcher: backdrop x (occluded / unoccluded light), as in the CPU path tracer.
+                    float l_unocc = 0.0f;
+                    float l_occ = 0.0f;
+                    uint lit_draws = 0u;
+                    float3 sc_o = sp.pos + sp.geom_n * 2e-4f;
+                    for (uint k = 0u; k < 12u && lit_draws < 4u; ++k) {
+                        float before = l_unocc;
+                        if (n_lights > 0u) {
+                            uint li_c = pick_light_cdf(lights, n_lights, rng_f32(rng));
+                            float lpick_c = lights[li_c].cdf_info.x;
+                            float3 wi_l, lrad_l;
+                            float ldist_l, lpdf_l;
+                            bool isd_l;
+                            if (sample_gpu_light(lights[li_c], sc_o, rng_f32_2(rng), wi_l, ldist_l, lrad_l, lpdf_l, isd_l, tex_descs, tex_pixels)) {
+                                float ndl_l = dot(sp.n, wi_l);
+                                if (ndl_l > 0.0f) {
+                                    float3 c_l = lrad_l * (ndl_l / max(lpdf_l * lpick_c, 1e-8f));
+                                    float3 tr_l = shadow_transmittance(accel, fp.opts.x, verts, tri_indices, tri_mats, instances, mats, tex_descs, tex_pixels, sc_o, wi_l, ldist_l - 2e-4f);
+                                    l_unocc += luma(c_l);
+                                    l_occ += luma(c_l * tr_l);
+                                }
+                            }
+                        }
+                        if (as_type<float>(env_hdr->dims.z) > 1e-6f) {
+                            float3 wi_c, erad_c;
+                            float epdf_c;
+                            sample_env(rng_f32_2(rng), *env_hdr, env_pix, env_row_cdf, env_cond_cdf, wi_c, erad_c, epdf_c);
+                            float ndl_c = dot(sp.n, wi_c);
+                            if (ndl_c > 0.0f && epdf_c > 0.0f) {
+                                float3 c_e = erad_c * (ndl_c / epdf_c);
+                                float3 tr_e = shadow_transmittance(accel, fp.opts.x, verts, tri_indices, tri_mats, instances, mats, tex_descs, tex_pixels, sc_o, wi_c, 1e6f);
+                                l_unocc += luma(c_e);
+                                l_occ += luma(c_e * tr_e);
+                            }
+                        }
+                        if (l_unocc > before) lit_draws += 1u;
+                    }
+                    float ratio = (l_unocc > 1e-5f) ? clamp(l_occ / l_unocc, 0.0f, 1.0f) : 1.0f;
+                    if (fp.opts.y != 0u) {
+                        s_alpha = 1.0f - ratio;
+                    } else {
+                        float3 bg_c = eval_env_bg(ray_d, *env_hdr, env_pix) * ratio;
+                        rad += bg_c;
+                        s_diff += bg_c;
+                    }
+                    if (pass == 0u && s == 0u) {
+                        prim_alb = sp.base_color;
+                        prim_n = sp.n;
+                        prim_z = hit.t;
+                        prim_pos = sp.pos;
+                        prim_valid = 1.0f;
+                        prim_oid = sp.obj_id;
+                        prim_bypass = 1u; // keep the backdrop sharp: no denoising
+                    }
+                    break;
+                }
                 if (has_surface_detail && bounce <= 1u) {
                     GpuInstance s_inst = instances[hit.inst_id];
                     GpuMaterial s_mat = mats[resolve_mat_idx(s_inst, hit.prim_id, tri_mats)];

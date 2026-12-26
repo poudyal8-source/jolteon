@@ -1470,28 +1470,36 @@ fn trace_path_band(
             if tri.is_shadow_catcher(scene) {
                 let mut l_unocc = Vec3::ZERO;
                 let mut l_occ = Vec3::ZERO;
-                if !scene.lights.is_empty() {
-                    let (li, l_prob) = light_sampler.pick(sampler.next_1d());
-                    let u_l = sampler.next_2d();
-                    if let Some(ls) = sample_single_light(&scene.lights[li], &scene.textures, pos, u_l) {
-                        let ndl = sp.shading_n.dot(ls.wi).max(0.0);
-                        if ndl > 0.0 {
-                            let c = ls.radiance * (ndl / (ls.pdf * l_prob));
-                            l_unocc += c;
-                            let tr = trace_shadow_transmittance_aabb(scene, bvh, has_transmissive, has_alpha_mask, passthrough_aabb, probe.filter(|_| bounce == 0), pos + sp.geom_n * 1e-4, ls.wi, ls.dist);
-                            l_occ += c * tr;
+                // A draw below the horizon says nothing about shadowing, so it is redrawn, not counted as dark.
+                let mut lit_draws = 0;
+                for _ in 0..12 {
+                    let before = l_unocc.luminance();
+                    if !scene.lights.is_empty() {
+                        let (li, l_prob) = light_sampler.pick(sampler.next_1d());
+                        let u_l = sampler.next_2d();
+                        if let Some(ls) = sample_single_light(&scene.lights[li], &scene.textures, pos, u_l) {
+                            let ndl = sp.shading_n.dot(ls.wi).max(0.0);
+                            if ndl > 0.0 {
+                                let c = ls.radiance * (ndl / (ls.pdf * l_prob));
+                                l_unocc += c;
+                                let tr = trace_shadow_transmittance_aabb(scene, bvh, has_transmissive, has_alpha_mask, passthrough_aabb, probe.filter(|_| bounce == 0), pos + sp.geom_n * 1e-4, ls.wi, ls.dist);
+                                l_occ += c * tr;
+                            }
                         }
                     }
+                    let (ed, er, ep) = env.sample(sampler.next_2d());
+                    let ndl_e = sp.shading_n.dot(ed).max(0.0);
+                    if ndl_e > 0.0 && ep > 0.0 {
+                        let c = er * (ndl_e / ep);
+                        l_unocc += c;
+                        let tr = trace_shadow_transmittance_aabb(scene, bvh, has_transmissive, has_alpha_mask, passthrough_aabb, probe.filter(|_| bounce == 0), pos + sp.geom_n * 1e-4, ed, 1e6);
+                        l_occ += c * tr;
+                    }
+                    if l_unocc.luminance() > before { lit_draws += 1; }
+                    if lit_draws == 4 { break; }
                 }
-                let (ed, er, ep) = env.sample(sampler.next_2d());
-                let ndl_e = sp.shading_n.dot(ed).max(0.0);
-                if ndl_e > 0.0 {
-                    let c = er * (ndl_e / ep);
-                    l_unocc += c;
-                    let tr = trace_shadow_transmittance_aabb(scene, bvh, has_transmissive, has_alpha_mask, passthrough_aabb, probe.filter(|_| bounce == 0), pos + sp.geom_n * 1e-4, ed, 1e6);
-                    l_occ += c * tr;
-                }
-                let ratio = (l_occ.luminance() / l_unocc.luminance().max(1e-5)).clamp(0.0, 1.0);
+                let unocc = l_unocc.luminance();
+                let ratio = if unocc > 1e-5 { (l_occ.luminance() / unocc).clamp(0.0, 1.0) } else { 1.0 };
                 if cfg.transparent_bg {
                     return (Vec3::ZERO, 1.0 - ratio, primary_info);
                 } else {

@@ -1332,3 +1332,26 @@ fn test_near_mirror_reflection_agrees_across_mis_modes() {
         assert_means_agree(&format!("{name}[BsdfOnly vs FullMis]"), &bsdf, &mis, alpha, 0.02);
     }
 }
+
+/// An unshadowed shadow catcher must reproduce the backdrop exactly, whatever the environment.
+#[test]
+fn test_empty_shadow_catcher_leaves_the_backdrop_unchanged() {
+    for preset in [jolteon_ir::EnvPreset::StudioSoft, jolteon_ir::EnvPreset::ClearDaySky] {
+        let mut scene = Scene::default();
+        scene.lights.clear();
+        scene.env.preset = preset;
+        let plane = scene.add_mesh(make_plane("floor", 24.0));
+        let mut floor = SceneObject::new(1, "floor", plane);
+        floor.is_shadow_catcher = true;
+        scene.objects.push(floor);
+        scene.camera.pos = Vec3::new(0.0, -5.0, 2.2);
+        scene.camera.target = Vec3::new(0.0, 0.0, 0.0);
+        let cfg = RenderConfig {
+            width: 24, height: 24, spp: 8, engine: jolteon_ir::RenderEngineKind::Path,
+            denoise: jolteon_ir::DenoiseMode::Off, transparent_bg: true, ..RenderConfig::default()
+        };
+        let buf = render_scene(&scene, &cfg).buffers;
+        let shadow = buf.alpha.iter().copied().fold(0.0f32, f32::max);
+        assert!(shadow < 1e-3, "empty catcher reports shadow alpha {shadow}");
+    }
+}

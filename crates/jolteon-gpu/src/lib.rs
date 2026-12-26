@@ -2644,6 +2644,30 @@ mod tests {
     }
 
     #[test]
+    fn path_traced_shadow_catcher_matches_cpu() {
+        let Some(ctx) = test_gpu_context() else { return };
+        let mut scene = make_test_scene();
+        scene.objects[0].is_shadow_catcher = true;
+        let floor = scene.objects[0].id;
+        let cfg = RenderConfig { width: 48, height: 48, engine: RenderEngineKind::Path, spp: 64,
+            denoise: jolteon_ir::DenoiseMode::Off, transparent_bg: true, ..RenderConfig::default() };
+        let gpu = render_scene_gpu(&ctx, &scene, &cfg).unwrap().buffers;
+        let cpu = jolteon_cpu::render_scene(&scene, &cfg).buffers;
+        let (mut sum_gpu, mut sum_cpu, mut n) = (0.0f32, 0.0f32, 0);
+        for i in 0..gpu.obj_id.len() {
+            if gpu.obj_id[i] == floor && cpu.obj_id[i] == floor {
+                sum_gpu += gpu.alpha[i];
+                sum_cpu += cpu.alpha[i];
+                n += 1;
+            }
+        }
+        assert!(n > 100, "catcher covers only {n} pixels");
+        let (mean_gpu, mean_cpu) = (sum_gpu / n as f32, sum_cpu / n as f32);
+        assert!(mean_cpu > 0.01, "the sphere should cast a shadow, mean alpha {mean_cpu}");
+        assert!((mean_gpu - mean_cpu).abs() < 0.02, "GPU {mean_gpu} vs CPU {mean_cpu}");
+    }
+
+    #[test]
     fn scaled_realtime_resolves_filmic_and_preserves_output_size() {
         let Some(ctx) = test_gpu_context() else { return };
         let scene = make_test_scene();
