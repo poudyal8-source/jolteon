@@ -112,6 +112,51 @@ fn read_path(input: &mut impl BufRead) -> io::Result<Option<Vec<u8>>> {
     Ok(Some(path))
 }
 
+/// Uploads the scene once and renders every camera of the list, writing each frame's own outputs.
+#[cfg(feature = "gpu")]
+fn render_camera_list(
+    list: &Path,
+    scene: &jolteon_ir::Scene,
+    cfg: &jolteon_ir::RenderConfig,
+    context: &jolteon_gpu::GpuContext,
+    gpu_state: &mut GpuWorkerState,
+) -> Result<jolteon_cpu::RenderOutput, String> {
+    gpu_state.cached_scene = None;
+    let aspect = cfg.width as f32 / cfg.height.max(1) as f32;
+    let frames = super::cameras::load_camera_frames(list, &scene.camera, aspect)?;
+    if let Some(i) = frames.iter().position(|f| f.out_exr.is_none() && f.out_png.is_none()) {
+        return Err(format!("camera {i} of '{}' has no output path", list.display()));
+    }
+    let env = jolteon_cpu::env::BakedEnv::build(&scene.env);
+    let uploaded = jolteon_gpu::GpuUploadedScene::upload_scene(
+        context, scene, &env, cfg.include_collision_hulls, cfg.lod_level)?;
+    let mut view = scene.clone();
+    let mut last = None;
+    for (i, frame) in frames.iter().enumerate() {
+        view.camera = frame.camera;
+        let mut cfg = *cfg;
+        cfg.seed = frame.seed.unwrap_or(cfg.seed);
+        let mode = if frame.out_exr.is_some() {
+            jolteon_gpu::GpuReadbackMode::Full
+        } else {
+            jolteon_gpu::GpuReadbackMode::RgbaOnly
+        };
+        let image = jolteon_gpu::render_uploaded_scene_gpu_with_scratch(
+            context, &uploaded, &view, &cfg, &mut gpu_state.scratch, mode)?;
+        let write = |path: &str, bytes: Vec<u8>| {
+            fs::write(path, bytes).map_err(|e| format!("camera {i}: write '{path}': {e}"))
+        };
+        if let Some(path) = &frame.out_exr {
+            write(path, jolteon_cpu::encode::encode_openexr(&image.buffers, &view))?;
+        }
+        if let Some(path) = &frame.out_png {
+            write(path, jolteon_cpu::encode::encode_png_rgba(cfg.width, cfg.height, &image.rgba8))?;
+        }
+        last = Some(image);
+    }
+    last.ok_or_else(|| "camera list is empty".into())
+}
+
 fn eval_png(
     script: &Path,
     out: &Path,
@@ -123,6 +168,11 @@ fn eval_png(
 ) -> Result<String, String> {
     let code =
         fs::read_to_string(script).map_err(|e| format!("read '{}': {e}", script.display()))?;
+    let has_ext = |ext: &str| out.extension().is_some_and(|e| e.eq_ignore_ascii_case(ext));
+    let (want_exr, want_cameras) = (has_ext("exr"), has_ext("json"));
+    if (want_exr || want_cameras) && matches!(renderer, FrameRenderer::Cpu) {
+        return Err("EXR output and camera lists need a GPU backend in eval-worker".into());
+    }
     let mut session = Session::new();
     session.base_dir = script.parent().map(Path::to_owned);
     session.config.skip_audit = skip_audit;
@@ -131,6 +181,13 @@ fn eval_png(
         FrameRenderer::Cpu => session.eval_to_png_auto(&code, strict, out),
         #[cfg(feature = "gpu")]
         FrameRenderer::Gpu { context, preference } => {
+            if want_cameras {
+                let result = session.try_eval_with_key(&code, strict, |scene, cfg, _, _| {
+                    render_camera_list(out, scene, cfg, context, gpu_state)
+                });
+                *imports = session.import_cache.take().unwrap_or_default();
+                return if result.rendered { Ok(result.summary) } else { Err(result.summary) };
+            }
             let result = session.try_eval_with_key(&code, strict, |scene, cfg, _, cache_key| {
                 let render_res = if let Some(key) = cache_key {
                     let hit = gpu_state.cached_scene.as_ref().is_some_and(|(k, _)| *k == key);
@@ -156,7 +213,7 @@ fn eval_png(
                         scene,
                         cfg,
                         &mut gpu_state.scratch,
-                        jolteon_gpu::GpuReadbackMode::RgbaOnly,
+                        if want_exr { jolteon_gpu::GpuReadbackMode::Full } else { jolteon_gpu::GpuReadbackMode::RgbaOnly },
                     )
                 } else {
                     gpu_state.cached_scene = None;
@@ -171,7 +228,7 @@ fn eval_png(
                 }
             });
             if result.rendered {
-                fs::write(out, session.export_png())
+                fs::write(out, if want_exr { session.export_exr() } else { session.export_png() })
                     .map_err(|e| format!("write '{}': {e}", out.display()))
                     .map(|()| result)
             } else {

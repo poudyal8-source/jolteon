@@ -78,6 +78,53 @@ fn incomplete_requests_exit_with_an_error() {
 }
 
 #[test]
+fn exr_and_camera_lists_are_rejected_on_the_cpu_backend() {
+    let dir = std::env::temp_dir().join(format!("jolteon-worker-cpu-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let scene = dir.join("orb.jolt");
+    fs::write(&scene, "orb = sphere(1.0)\nrender(engine=\"pt\",res=(16,16),spp=1,strict=false)").unwrap();
+    for name in ["frame.exr", "cameras.json"] {
+        let mut input = Vec::new();
+        request(&mut input, &scene, &dir.join(name));
+        let stdout = String::from_utf8(worker(&input).stdout).unwrap();
+        assert!(stdout.contains("ERR\n") && stdout.contains("GPU backend"), "{stdout}");
+        assert!(!dir.join(name).exists());
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(feature = "gpu")]
+#[test]
+fn gpu_worker_renders_a_camera_list_from_one_scene() {
+    let dir = std::env::temp_dir().join(format!("jolteon-worker-cams-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let (scene, cameras) = (dir.join("orb.jolt"), dir.join("cameras.json"));
+    fs::write(&scene, "orb = sphere(0.6)\nk = area_light(\"key\", size=(1,1), power=200, pos=(-2,-1,3), target=(0,0,0))\nrender(engine=\"pt\",res=(32,32),spp=2,denoise=\"off\",strict=false)").unwrap();
+    let out = |name: &str| dir.join(name).to_str().unwrap().replace('\\', "/");
+    fs::write(&cameras, format!(
+        r#"[{{"pos":[0,-4,1],"target":[0,0,0],"out":"{}","exr":"{}"}},{{"pos":[4,0,3],"target":[0,0,0],"out":"{}"}}]"#,
+        out("a.png"), out("a.exr"), out("b.png"))).unwrap();
+    let mut input = Vec::new();
+    request(&mut input, &scene, &cameras);
+    let mut child = Command::new(env!("CARGO_BIN_EXE_jolteon"))
+        .args(["eval-worker", "--backend", "gpu", "--no-strict"])
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let _ = child.stdin.take().unwrap().write_all(&input);
+    let response = child.wait_with_output().unwrap();
+    if response.stdout.is_empty() && std::env::var_os("JOLTEON_REQUIRE_GPU").is_none() {
+        eprintln!("skipped: no GPU");
+        return;
+    }
+    let stdout = String::from_utf8(response.stdout).unwrap();
+    assert!(stdout.contains("OK\n"), "{stdout}");
+    let (a, b) = (fs::read(dir.join("a.png")).unwrap(), fs::read(dir.join("b.png")).unwrap());
+    assert!(a.starts_with(b"\x89PNG") && b.starts_with(b"\x89PNG"));
+    assert_ne!(a, b);
+    assert!(fs::read(dir.join("a.exr")).unwrap().starts_with(&[0x76, 0x2f, 0x31, 0x01]));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn render_cameras_flight_path_writes_distinct_frames_with_distortion() {
     let dir = std::env::temp_dir().join(format!("jolteon-flight-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
