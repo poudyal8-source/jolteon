@@ -70,6 +70,13 @@ impl Device {
                 _ => 2,
             }
         });
+        // Pick one GPU on multi-GPU hosts: n indexes the list above, discrete GPUs first.
+        if let Ok(value) = std::env::var("JOLTEON_VULKAN_DEVICE") {
+            let picked = value.trim().parse::<usize>().ok().and_then(|n| devices.get(n).copied());
+            devices = vec![picked.ok_or_else(|| {
+                format!("JOLTEON_VULKAN_DEVICE={value}: expected a number below {}", devices.len())
+            })?];
+        }
         let mut reasons = Vec::new();
         for gpu in devices {
             let props = unsafe { instance.raw.get_physical_device_properties(gpu) };

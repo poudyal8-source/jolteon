@@ -52,7 +52,7 @@ cargo run --release --features gpu --bin jolteon -- eval examples/studio_showcas
 
 For tools that request independent PNGs, start `jolteon eval-worker --backend vulkan` once and send each script and output path over stdin. The worker reuses the Vulkan device and reloads the scene for each request. The first frame pays the device startup cost. [Worker protocol and Colab benchmarks](bench/README.md#reproduce-the-linux-vulkan-comparison)
 
-To exercise the Vulkan tests, set `JOLTEON_REQUIRE_GPU=1` and run `cargo test -p jolteon-gpu`. Headless software-driver tests can additionally set `JOLTEON_VULKAN_ALLOW_SOFTWARE=1` to allow Mesa lavapipe. Shader maintainers can regenerate the embedded SPIR-V with `python3 crates/jolteon-gpu/vulkan/compile.py` and Slang `2026.23.1` on the PATH.
+To exercise the Vulkan tests, set `JOLTEON_REQUIRE_GPU=1` and run `cargo test -p jolteon-gpu`. Headless software-driver tests can additionally set `JOLTEON_VULKAN_ALLOW_SOFTWARE=1` to allow Mesa lavapipe. `JOLTEON_VULKAN_DEVICE=n` picks the n-th GPU on a multi-GPU host. Shader maintainers can regenerate the embedded SPIR-V with `python3 crates/jolteon-gpu/vulkan/compile.py` and Slang `2026.23.1` on the PATH.
 
 <p align="center">
   <img src="assets/02_pipe_and_oracle.png" alt="6 Lines of Jolteon-Pipe to Verified Metal 3 Render" width="100%" />
